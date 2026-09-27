@@ -39,7 +39,12 @@ powershell -File run.ps1
 ```powershell
 powershell -File build.ps1            # -> build/disk.img + boot.bin + kernel.bin
 powershell -File build.ps1 -Clean     # 清理重建
+powershell -File build.ps1 -Vmdk      # 额外生成 build/berryos.vmdk（VMware）
 ```
+
+脚本会先跑 `tools/kern_size.py`：量出内核真实大小，注入
+`-DKERNEL_COPY_BYTES` / `-DKERNEL_SECTORS`，并检查它是否超出 bootloader 的低内存暂存窗口
+（超出直接失败，而不是留到运行时踩坏 BIOS 数据）。
 
 ## 生成可启动 ISO
 
@@ -60,12 +65,15 @@ qemu-system-x86_64 -drive file=build/berryos.iso,format=raw,if=ide,media=cdrom -
 ## 无窗口验证
 
 ```powershell
-python build/grab_iso.py       # 无窗口启动 + 抓帧 -> build/*.png
-python build/grab_mouse.py     # 注入鼠标移动，验证光标跟随
-python build/grab_click.py     # 注入点击，验证 Click +1 计数递增
-python tools/check_vga.py      # 串口 + VGA 文本内存检查
-python tools/screenshot.py     # 生成 build\berryos-screen.png
+python tools/desktop_smoke.py      # 无窗口启动 + 像素/键盘/鼠标断言 -> build/desktop_smoke/
+python tools/desktop_smoke.py iso  # 同上，对 build/berryos.iso
+python tools/shell_smoke.py        # 驱动 shell 跑完整命令序列 -> build/shell_smoke/
+python tools/check_vga.py          # 串口 + VGA 文本内存检查
+python tools/screenshot.py         # 生成 build\berryos-screen.png
 ```
+
+> 抓内核日志要用 `-debugcon file:`：`serial_putc()` 写的是 QEMU 的 debugcon 端口 `0xE9`，
+> **不是 COM1**，所以 `-serial` 什么也抓不到。
 
 ## 在 VirtualBox 中运行
 

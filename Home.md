@@ -3,9 +3,12 @@
 BerryOS is a proprietary **hybrid kernel** operating system, currently based on x86_64 (with ARM64 and RISC-V planned),
 written in C and assembly, and featuring a proprietary graphics stack.
 
-> **Current status — M3 "graphics lit up" is done.**
-> The VBE framebuffer, a GUI task and the PS/2 mouse all work: the lower half of the screen shows a
-> window with a `Click +1` button and a live mouse cursor. Clicking the button increments the counter.
+> **Current status — M5 "desktop loop closed" is done.**
+> The whole screen is a desktop now: wallpaper, an icon column and a taskbar, with the
+> command line living inside a draggable, raisable, closable **Terminal window**. UIs are
+> described in `Bui`, a declarative text language, and executables are `.bppg` text files
+> — a Bui interface plus an ordinary shell script. The old split-screen demo (console on
+> the top half, a `Click +1` button on the bottom half) is gone.
 > Verified on QEMU (SeaBIOS) and VirtualBox; VMware and bare metal (Legacy/CSM BIOS) also boot.
 
 > **Licence Notice**: This project is released under the **AGPL-3.0**, with additional **restrictions on non-commercial use**.
@@ -37,9 +40,11 @@ qemu-system-x86_64 -drive file=build/berryos.iso,format=raw,if=ide,media=cdrom -
 1. The kernel prints `BerryOS 0.0.1 -- hybrid kernel booting on x86_64`.
 2. Subsystem self-tests report `[M1] MM self-test`, `[M4] ATA self-test`, `[BFS] self-test`,
    and `[M4] graphics: VBE fb bound @0x... (WxH, pitch N, Bbpp)`.
-3. The screen splits: the **upper half** is the framebuffer console, the **lower half** is the GUI
-   (window + `Click +1` button + mouse cursor). Demo tasks (`[task N] run K`) run alongside.
-4. Move the mouse inside the QEMU window and click the button — the counter goes `0 -> 1 -> 2 ...`.
+3. A boot splash, then the **desktop**: wallpaper, an icon column on the left and a taskbar
+   at the bottom. A **Terminal window** holds the command line; other windows hold the
+   built-in About and Bui Playground interfaces.
+4. Double-click an icon to open it, drag a title bar to move a window, click the close box
+   to dismiss it.
 
 The kernel log is written to `build\kernel_run.log` (debug-console port `0xE9`
 when launched through `run.ps1`).
@@ -47,10 +52,14 @@ when launched through `run.ps1`).
 ## Headless verification
 
 ```powershell
-python build/grab_iso.py       # boot with no window and capture frames
-python build/grab_mouse.py     # inject mouse movement, verify the cursor follows
-python build/grab_click.py     # inject a click, verify the counter increments
+python tools/desktop_smoke.py      # pixels + keyboard + real mouse, against build/disk.img
+python tools/desktop_smoke.py iso  # same, against build/berryos.iso
+python tools/shell_smoke.py        # drive the shell through a full command sequence
 ```
+
+`desktop_smoke.py` asserts three different things, because "did it render?" cannot be
+answered from a log: exact pixel colours via Pillow, real scan codes through the monitor's
+`sendkey`, and real PS/2 mouse input via `mouse_move` / `mouse_button`.
 
 ## Documentation
 
@@ -58,5 +67,6 @@ python build/grab_click.py     # inject a click, verify the counter increments
 - [Boot Process](./Boot)
 - [Kernel Architecture](./Architecture)
 - [Graphics Stack (M3)](./Graphics)
+- [Desktop, Bui and .bppg (M5)](./Desktop)
 - [Roadmap](./Roadmap)
 - [Licence](./License)

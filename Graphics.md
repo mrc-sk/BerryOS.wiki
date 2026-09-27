@@ -1,15 +1,23 @@
-# 图形栈（M3）
+# 图形栈（M3 起点 → M5 桌面）
 
-M3 的目标是「把屏幕点亮，并且能点」。当前实现由三层构成：
+M3 的目标是「把屏幕点亮，并且能点」；M5 把它扩成了完整的桌面闭环。
+当前实现分四层：
 
 ```
 bootloader (src/boot/x86_64/boot.S)   标准 VBE int 0x10 -> 真实几何 @0x6000
         │
-内核帧缓冲 (src/kernel/drivers/fb.c)   bpp 自适应 put/get pixel、矩形、字符
+Bui         (src/kernel/drivers/bui.c)  渲染层 + 声明式界面语言
+        │                               全系统唯一知道裁剪矩形的地方
+tcon        (src/kernel/drivers/tcon.c) 终端文本面：sys_write 的落点
         │
-GUI 任务  (src/kernel/drivers/gui.c)   窗口 + 按钮 + 计数 + 鼠标光标
-                                      输入来自 drivers/mouse.c（PS/2，IRQ12）
+desktop     (src/kernel/drivers/desktop.c) 全屏窗口管理器
+                                        输入来自 drivers/mouse.c（PS/2，IRQ12）
 ```
+
+> **M5 变更**：M3 的「上半屏控制台 / 下半屏 GUI」分屏已被**桌面**取代 ——
+> 整屏归桌面，控制台不再是屏幕的一块。`fbcon` 只在拿不到 VBE 模式时兜底。
+> Bui、`.bppg`、窗口管理与分区重绘详见 [桌面、Bui 与 .bppg](./Desktop)。
+> 本页保留下半部分内容记录 M3 的帧缓冲与 VBE 基础，它们仍是底座。
 
 ## 1. 标准 VBE（可移植）
 
@@ -46,7 +54,9 @@ bootloader 不再使用 QEMU 私有的 Bochs dispi I/O 端口，而是走标准 
 > 早期「永远按 32bpp 写」正是花屏 / 条纹的根因：QEMU 的 SeaBIOS 报告 15bpp，
 > 每像素多写 2 字节会把之后每一行都错位。
 
-## 3. 屏幕分区
+## 3. 屏幕分区（M3；M5 起被桌面取代）
+
+M3 时的做法：
 
 - 上半屏 `[0, h/2)`：帧缓冲控制台 `fbcon`，通过 `fbcon_set_viewport()` 限定绘制带，
   滚动与清屏只作用于本带。
@@ -54,9 +64,12 @@ bootloader 不再使用 QEMU 私有的 Bochs dispi I/O 端口，而是走标准 
 
 分区消除了控制台输出覆盖光标 backing store 导致的拖影与闪烁。
 
-## 4. GUI 任务与鼠标
+> **M5 起这块不再存在**：整屏归桌面，shell 的输出去向也从「控制台」改成了
+> 终端文本面 `tcon`，由桌面画进 Terminal 窗口。`fbcon` 退为无 VBE 时的兜底。
 
-`gui_task()` 是一个普通优先级的内核任务：
+## 4. GUI 任务与鼠标（M3；M5 起为桌面任务）
+
+M3 的 `gui_task()` 是一个普通优先级的内核任务：
 
 - 绘制标题栏、按钮（`Click +1`）与计数区；
 - 轮询 PS/2 鼠标状态（`mouse_get_xy()` / `mouse_get_buttons()`），按下且落在按钮矩形内时
@@ -64,23 +77,36 @@ bootloader 不再使用 QEMU 私有的 Bochs dispi I/O 端口，而是走标准 
 - 光标的 backing store 用 `fb_get_pixel()` / `fb_put_pixel()` 存取，因此天然适配任意位深；
 - 空闲时 `hlt()` 等待中断，不忙等。
 
+M5 把这个任务换成了 `desktop_task()`，并加了分区重绘、裁剪不变式、
+`.bppg` 图标与 Canvas 离屏画布 —— 见 [桌面、Bui 与 .bppg](./Desktop)。
+
 ### 踩坑：鼠标完全不动
 
 `pic_init()` 把所有主片 IRQ 一并屏蔽，其中包括**级联用的 IRQ2**。鼠标在从片 IRQ12，
 主片 IRQ2 不打开，从片的中断根本送不到 CPU。`pic_unmask()` 现在在打开从片 IRQ 时
 会同时打开主片 IRQ2。
 
+### 踩坑：填充太慢会伪装成「没画对」
+
+`fb_fill_rect()` 原本逐像素调 `fb_put_pixel()`，一次 1280×1024 全屏填充 = 130 万次调用。
+桌面每次结构变化都要全屏重绘，模拟环境里慢到肉眼可见，而且会让人**误判**
+（截图抓在重绘中途，看起来像「任务栏没被重绘」）。
+
+现在按行打包填充（`fill_row`），字形按**行程（run）**绘制，终端空白单元直接跳过。
+
 ## 验证
 
 ```powershell
-powershell -File run.ps1 -Headless
-python build/grab_iso.py       # 抓帧：确认桌面 + 窗口已绘制
-python build/grab_mouse.py     # 注入鼠标移动：确认光标跟随
-python build/grab_click.py     # 注入点击：确认计数 0 -> 1
+python tools/desktop_smoke.py      # 像素 + 键盘 + 真鼠标三类断言（disk.img）
+python tools/desktop_smoke.py iso  # 同上，对 berryos.iso
+python tools/desktop_probe.py      # 逐步输入 + 逐帧读数（诊断用）
 ```
+
+M3 时期的 `build/grab_iso.py` / `grab_mouse.py` / `grab_click.py` 已随分屏 demo
+一起退役，能力并入 `tools/desktop_smoke.py`。
 
 ## 已知限制
 
 - 需要 **BIOS / Legacy（CSM）** 引导；纯 UEFI 机器需要单独的 GOP 引导器。
-- 目前是内核态 GUI 任务，还不是完整的窗口管理器与 compositor（属 M4）。
-- 2D 软渲染，未接 GPU 加速（属 M5）。
+- 2D 软渲染，未接 GPU 加速。
+- 窗口不能缩放 / 最小化；没有多虚拟桌面。

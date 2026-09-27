@@ -41,6 +41,29 @@ bootloader **无需 `int 0x13` 读盘**（规避软盘仿真的几何/驱动器�
   换到 VirtualBox / 物理机就点不亮；改用标准 `int 0x10` 后即可跨虚拟机与真机。
 - **位深必须自适应**。SeaBIOS 可能给 15bpp（RGB555），按 32bpp 写 4 字节/像素会错位。
   `drivers/fb.c` 按 15 / 16 / 24 / 32bpp 分别打包。
+- **内核搬运长度不能硬编码**。`boot.S` 里曾写死「拷贝 96 KiB 内核」。加入 splash 字标后
+  kernel.bin 涨到约 174 KB，96 KiB 之后的部分全部丢失 —— 症状是开机字标（存在 `.rodata` 里）
+  后半截被调色板 0 号色平铺成一块淡紫矩形，看起来和「大小」毫无关系。
+  现在由 `tools/kern_size.py` 量真实大小并注入 `-DKERNEL_COPY_BYTES` / `-DKERNEL_SECTORS`
+  （`build.ps1` 与 `Makefile` 都会注入），并带**低内存窗口护栏**：超限直接 `exit 1`。
+- **暂存窗口只有约 607 KiB**。bootloader 先把内核暂存在实模式低端内存
+  （`0x7E00`..`0x9FC00`，即 EBDA 上界）再搬到 `0x100000`。超了这个窗口会静默踩坏
+  BIOS 数据。同样由 `kern_size.py` 把关。
 - 早期软盘仿真 ISO 的 LBA 扩展读（`AH=42`）不被所有 BIOS 支持，故 ISO 改用 no-emulation；
   raw 硬盘使用 `int 0x13 AH=42` 读取，并注意更新 DAP 的 offset 字段以按扇区递增写入缓冲区。
+  （disk 变体的读循环只用**段推进**、DAP offset 恒为 0，为的是塞进 512 字节扇区。）
 - 页表使用 **2MB 页**而非 1GB 页，避免 VMware 虚拟 CPU 不支持导致的 Triple Fault。
+
+## 内核镜像的内存上界
+
+`pmm_init()` 把 `[0, 0x200000)` 留给**早期内核栈**（`start.S` 里 `movq $0x200000, %rsp`），
+所以内核镜像（含 `.bss`）**必须止步于 `0x200000`**。
+
+一旦越界，PMM 会把仍属内核的页当成空闲页发给任务栈，越界缓冲的第一次写入就毁掉那个栈，
+表现为**毫不相关代码里的取指异常 → 三重故障** —— 与「某个数组变大了」毫无表面关联。
+
+`kmain()` 现在一进来就打印 `__kernel_end` 并对照 `0x200000` 报警。
+**任何 MB 级的东西都必须 `kmalloc`，绝不能声明静态数组。**
+
+> 重建 ISO 别忘了：`build.ps1` 只出 `disk.img`，ISO 要另跑 `tools/make_iso.py`。
+> 跑旧 ISO 的症状是「新功能没生效」，很容易误判成代码问题。
